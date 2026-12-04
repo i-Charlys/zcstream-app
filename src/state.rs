@@ -2,7 +2,10 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use rune::{TextEdit, Waker};
 
@@ -221,10 +224,26 @@ pub struct ResolutionPreset {
 }
 
 pub const RESOLUTIONS: &[ResolutionPreset] = &[
-    ResolutionPreset { label: "1280×720", width: 1280, height: 720 },
-    ResolutionPreset { label: "1920×1080", width: 1920, height: 1080 },
-    ResolutionPreset { label: "2560×1440", width: 2560, height: 1440 },
-    ResolutionPreset { label: "3840×2160", width: 3840, height: 2160 },
+    ResolutionPreset {
+        label: "1280×720",
+        width: 1280,
+        height: 720,
+    },
+    ResolutionPreset {
+        label: "1920×1080",
+        width: 1920,
+        height: 1080,
+    },
+    ResolutionPreset {
+        label: "2560×1440",
+        width: 2560,
+        height: 1440,
+    },
+    ResolutionPreset {
+        label: "3840×2160",
+        width: 3840,
+        height: 2160,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,10 +371,11 @@ impl NetSessionStats {
         if self.frames_dropped > 0 {
             return ("Dégradé", false);
         }
-        let high_rtt = self
-            .live_rtt_ms
-            .is_some_and(|r| r > 60.0)
-            || self.zp_rtt_ms.is_some_and(|r| r > 60);
+        let high_rtt = if let Some(r) = self.live_rtt_ms {
+            r > 60.0
+        } else {
+            self.zp_rtt_ms.is_some_and(|r| r > 60 && r < 10_000)
+        };
         if high_rtt {
             return ("Moyen", false);
         }
@@ -367,12 +387,26 @@ impl NetSessionStats {
 }
 
 pub enum AppEvent {
-    NetStats { stats: NetSessionStats, sample_tick: bool },
+    NetStats {
+        stats: NetSessionStats,
+        sample_tick: bool,
+    },
     NetLog(String),
-    NetStopped { msg: String, is_error: bool },
-    ZpProbeDone { summary: String, logs: Vec<String> },
-    DevicesListed { catalog: DeviceCatalog, logs: Vec<String> },
-    LanScanDone { hosts: Vec<DiscoveredHost> },
+    NetStopped {
+        msg: String,
+        is_error: bool,
+    },
+    ZpProbeDone {
+        summary: String,
+        logs: Vec<String>,
+    },
+    DevicesListed {
+        catalog: DeviceCatalog,
+        logs: Vec<String>,
+    },
+    LanScanDone {
+        hosts: Vec<DiscoveredHost>,
+    },
 }
 
 #[derive(Default)]
@@ -714,6 +748,9 @@ impl AppState {
         let port = if h.port == 0 { 9900 } else { h.port };
         self.net_port_edit = TextEdit::new(port.to_string());
         self.zp_secret_edit = TextEdit::new(&h.zp_secret);
+        self.zp_peer_ip_edit = TextEdit::new("");
+        self.zp_peer_port_edit = TextEdit::new("");
+        self.zp_local_port_edit = TextEdit::new("");
         self.net_codec = match h.codec.as_str() {
             "nvenc" if self.is_codec_supported(StreamCodec::Nvenc) => StreamCodec::Nvenc,
             "pyrowave" if self.is_codec_supported(StreamCodec::Pyrowave) => StreamCodec::Pyrowave,
@@ -803,7 +840,9 @@ impl AppState {
         if let Some(ref c) = inv.codec {
             self.net_codec = match c.as_str() {
                 "nvenc" if self.is_codec_supported(StreamCodec::Nvenc) => StreamCodec::Nvenc,
-                "pyrowave" if self.is_codec_supported(StreamCodec::Pyrowave) => StreamCodec::Pyrowave,
+                "pyrowave" if self.is_codec_supported(StreamCodec::Pyrowave) => {
+                    StreamCodec::Pyrowave
+                }
                 _ => StreamCodec::Zcvid,
             };
         }

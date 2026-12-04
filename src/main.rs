@@ -78,7 +78,9 @@ fn drain_events(s: &mut AppState) -> bool {
                 s.devices_probing = false;
                 if catalog.loaded {
                     s.devices = catalog;
-                    if !s.devices.displays.is_empty() && s.net_display_idx >= s.devices.displays.len() {
+                    if !s.devices.displays.is_empty()
+                        && s.net_display_idx >= s.devices.displays.len()
+                    {
                         s.net_display_idx = 0;
                     }
                     if s.net_audio_out_idx > s.devices.audio_outs.len() {
@@ -218,7 +220,8 @@ fn seed_telemetry_scene(s: &mut AppState) {
     for i in 0..24 {
         let wave = ((i as f64) * 0.45).sin();
         s.fps_history.push_back(119.2 + wave * 0.9);
-        s.mbps_history.push_back(41.5 + wave * 3.8 + (i % 3) as f64 * 0.4);
+        s.mbps_history
+            .push_back(41.5 + wave * 3.8 + (i % 3) as f64 * 0.4);
         s.latency_history.push_back(665.0 + wave * 38.0);
     }
     s.net_logs = vec![
@@ -267,7 +270,12 @@ fn main() {
                 s.net_connect_mode = NetConnectMode::ZpSync;
             }),
         ],
-        ..AppSpec::new("zcstream — Streaming Vidéo RUDP", (1200.0, 820.0), AppState::default, view)
+        ..AppSpec::new(
+            "zcstream — Streaming Vidéo RUDP",
+            (1200.0, 820.0),
+            AppState::default,
+            view,
+        )
     })
     .titlebar(rune::Titlebar::new(38.0))
     .tab_visits_controls(true)
@@ -283,7 +291,10 @@ mod tests {
 
     #[test]
     fn streaming_view_renders_cleanly() {
-        let env = Env { system_dark: true, scale: 1.0 };
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
         let mut s = AppState::default();
         assert_eq!(s.net_codec, crate::state::StreamCodec::Zcvid);
 
@@ -355,7 +366,10 @@ mod tests {
 
     #[test]
     fn responsive_view_renders_across_unorthodox_viewports() {
-        let env = Env { system_dark: true, scale: 1.0 };
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
         let viewports = [
             (420.0, 900.0),   // vertical phone / narrow portrait pane
             (640.0, 480.0),   // small 4:3 window
@@ -595,15 +609,17 @@ GAMEPAD|0|XInput Controller #1\n";
 
     #[test]
     fn binary_and_repo_discovery_is_portable() {
-        let base = std::env::temp_dir().join(format!(
-            "zcstream_app_disc_test_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("zcstream_app_disc_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let exe_dir = base.join("portable");
         let root = base.join("ws");
         let msvc_rel = root.join("zcstream").join("build").join("Release");
-        let deps_zcvid = root.join("zcstream").join("build").join("_deps").join("zcvid-src");
+        let deps_zcvid = root
+            .join("zcstream")
+            .join("build")
+            .join("_deps")
+            .join("zcvid-src");
         let env_dir = base.join("override");
 
         std::fs::create_dir_all(&exe_dir).unwrap();
@@ -633,7 +649,13 @@ GAMEPAD|0|XInput Controller #1\n";
         let override_bin = env_dir.join(&stream_name);
         std::fs::write(&override_bin, b"stub").unwrap();
         assert_eq!(
-            crate::state::find_binary_in("zcrudp_stream", Some(&env_dir), Some(&exe_dir), &root, None),
+            crate::state::find_binary_in(
+                "zcrudp_stream",
+                Some(&env_dir),
+                Some(&exe_dir),
+                &root,
+                None
+            ),
             Some(override_bin)
         );
 
@@ -670,7 +692,10 @@ GAMEPAD|0|XInput Controller #1\n";
 
     #[test]
     fn direct_udp_role_inputs_and_zpsync_validation_behave_cleanly() {
-        let env = Env { system_dark: true, scale: 1.0 };
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
 
         // Sender Direct UDP exposes listen/destination host + port + standby button
         let tx_state = AppState {
@@ -775,5 +800,59 @@ GAMEPAD|0|XInput Controller #1\n";
         assert!(!s.net_stats.running);
         assert!(s.net_last_error);
         assert!(s.net_stats.status_msg.contains("bind failed"));
+    }
+
+    #[test]
+    fn saved_host_clears_zp_overrides_and_health_and_invite() {
+        let mut s = AppState {
+            zp_peer_ip_edit: rune::TextEdit::new("198.51.100.10"),
+            zp_peer_port_edit: rune::TextEdit::new("51820"),
+            zp_local_port_edit: rune::TextEdit::new("51821"),
+            ..AppState::default()
+        };
+        let fav = crate::profiles::SavedHost {
+            name: "Home".to_owned(),
+            role_sender: false,
+            use_zpsync: true,
+            host: String::new(),
+            port: 9900,
+            zp_secret: "my-secret".to_owned(),
+            codec: "zcvid".to_owned(),
+            width: 1920,
+            height: 1080,
+            fps: 120,
+            bitrate_mbps: 0,
+            fec_shards: 2,
+            mouse_relative: false,
+            fullscreen: false,
+            clipboard: true,
+        };
+        s.apply_saved_host(&fav);
+        assert_eq!(s.zp_secret_edit.text, "my-secret");
+        assert!(s.zp_peer_ip_edit.text.is_empty());
+        assert!(s.zp_peer_port_edit.text.is_empty());
+        assert!(s.zp_local_port_edit.text.is_empty());
+
+        let live_ok = NetSessionStats {
+            running: true,
+            live_rtt_ms: Some(12.0),
+            zp_rtt_ms: Some(1500),
+            ..Default::default()
+        };
+        assert_eq!(live_ok.connection_health(), ("Excellent", true));
+
+        let sentinel_rtt = NetSessionStats {
+            running: true,
+            live_rtt_ms: None,
+            zp_rtt_ms: Some(15_000),
+            ..Default::default()
+        };
+        assert_eq!(sentinel_rtt.connection_health(), ("Excellent", true));
+
+        let c1 = crate::profiles::generate_invite_code();
+        let c2 = crate::profiles::generate_invite_code();
+        assert_eq!(c1.len(), 12);
+        assert!(c1.starts_with("zc-"));
+        assert_ne!(c1, c2);
     }
 }

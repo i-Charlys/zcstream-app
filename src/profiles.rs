@@ -99,8 +99,16 @@ pub fn deserialize_hosts(raw: &str) -> Vec<SavedHost> {
                 .unwrap_or(9900),
             zp_secret: cols[5].trim().to_owned(),
             codec: cols[6].trim().to_owned(),
-            width: cols[7].trim().parse::<u32>().unwrap_or(1920).clamp(64, 7680),
-            height: cols[8].trim().parse::<u32>().unwrap_or(1080).clamp(64, 4320),
+            width: cols[7]
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(1920)
+                .clamp(64, 7680),
+            height: cols[8]
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(1080)
+                .clamp(64, 4320),
             fps: cols[9].trim().parse::<u32>().unwrap_or(120).clamp(1, 1000),
             bitrate_mbps: cols[10].trim().parse::<u32>().unwrap_or(0).min(1000),
             fec_shards: cols[11].trim().parse::<u8>().unwrap_or(1).min(4),
@@ -215,24 +223,52 @@ pub fn discover_lan_hosts(ctrl_port: u16) -> Vec<DiscoveredHost> {
     found
 }
 
+fn fill_csprng_bytes(out: &mut [u8; 8]) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn SystemFunction036(buf: *mut u8, len: u32) -> u8;
+        }
+        // SAFETY: `out` points to 8 valid writable bytes matching `len`.
+        unsafe { SystemFunction036(out.as_mut_ptr(), out.len() as u32) != 0 }
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(out))
+            .is_ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = out;
+        false
+    }
+}
+
 pub fn generate_invite_code() -> String {
     const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u128;
-    let mut x = (nanos ^ (pid.wrapping_mul(0x9E37_79B9_7F4A_7C15))) as u64;
-    if x == 0 {
-        x = 0xD1B5_4A32_D192_ED03;
+    let mut raw = [0u8; 8];
+    if !fill_csprng_bytes(&mut raw) {
+        use std::collections::hash_map::RandomState;
+        use std::hash::BuildHasher;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let h1 = RandomState::new().hash_one((nanos, std::process::id()));
+        let mut x = h1 ^ (nanos as u64) ^ 0xD1B5_4A32_D192_ED03;
+        for byte in &mut raw {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *byte = (x >> 24) as u8;
+        }
     }
     let mut chars = [b'Z'; 8];
-    for c in &mut chars {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        let idx = (x as usize) & 31;
-        *c = ALPHABET[idx];
+    for (c, b) in chars.iter_mut().zip(raw.iter()) {
+        *c = ALPHABET[(*b & 31) as usize];
     }
     let a = std::str::from_utf8(&chars[0..4]).unwrap_or("ZC24");
     let b = std::str::from_utf8(&chars[4..8]).unwrap_or("P2PX");

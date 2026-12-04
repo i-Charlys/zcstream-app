@@ -1,9 +1,9 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -262,11 +262,39 @@ pub fn build_stream_args(
         ]);
     }
 
-    args.push(if periph.input { "--input" } else { "--no-input" }.to_owned());
-    args.push(if periph.gamepad { "--gamepad" } else { "--no-gamepad" }.to_owned());
-    args.push(if periph.audio { "--audio" } else { "--no-audio" }.to_owned());
+    args.push(
+        if periph.input {
+            "--input"
+        } else {
+            "--no-input"
+        }
+        .to_owned(),
+    );
+    args.push(
+        if periph.gamepad {
+            "--gamepad"
+        } else {
+            "--no-gamepad"
+        }
+        .to_owned(),
+    );
+    args.push(
+        if periph.audio {
+            "--audio"
+        } else {
+            "--no-audio"
+        }
+        .to_owned(),
+    );
     args.push(if periph.mic { "--mic" } else { "--no-mic" }.to_owned());
-    args.push(if periph.clipboard { "--clipboard" } else { "--no-clipboard" }.to_owned());
+    args.push(
+        if periph.clipboard {
+            "--clipboard"
+        } else {
+            "--no-clipboard"
+        }
+        .to_owned(),
+    );
     if role == NetRole::Receiver {
         if periph.fullscreen {
             args.push("--fullscreen".to_owned());
@@ -276,7 +304,11 @@ pub fn build_stream_args(
     if !periph.audio_out.is_empty() && periph.audio_out != "default" {
         args.extend(["--audio-out".to_owned(), periph.audio_out.clone()]);
     }
-    if role == NetRole::Receiver && periph.mic && !periph.audio_in.is_empty() && periph.audio_in != "default" {
+    if role == NetRole::Receiver
+        && periph.mic
+        && !periph.audio_in.is_empty()
+        && periph.audio_in != "default"
+    {
         args.extend(["--audio-in".to_owned(), periph.audio_in.clone()]);
     }
     args
@@ -493,10 +525,11 @@ pub fn start_network_session(
             &periph,
         );
 
+        let redacted = redact_stream_args(&args);
         let _ = tx.send(AppEvent::NetLog(format!(
             "$ {} {}",
             exe_path.display(),
-            args.join(" ")
+            redacted.join(" ")
         )));
         wake(&waker);
 
@@ -660,7 +693,10 @@ fn parse_stream_line(stats: &mut NetSessionStats, line: &str) -> ParseOutcome {
                 } else if let Some(val) = s.strip_prefix("Session=") {
                     stats.zp_session = val.trim().to_owned();
                 } else if let Some(val) = s.strip_prefix("RTT=")
-                    && let Some(num) = val.split_whitespace().next().and_then(|n| n.parse::<u32>().ok())
+                    && let Some(num) = val
+                        .split_whitespace()
+                        .next()
+                        .and_then(|n| n.parse::<u32>().ok())
                 {
                     stats.zp_rtt_ms = Some(num);
                     if stats.live_rtt_ms.is_none() {
@@ -697,17 +733,29 @@ fn parse_stream_line(stats: &mut NetSessionStats, line: &str) -> ParseOutcome {
         for seg in rest.split('|') {
             let s = seg.trim();
             if s.ends_with("fps") {
-                if let Some(v) = s.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()) {
+                if let Some(v) = s
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse::<f64>().ok())
+                {
                     stats.fps = v;
                     saw_rate = true;
                 }
             } else if s.ends_with("Mbps") {
-                if let Some(v) = s.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()) {
+                if let Some(v) = s
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse::<f64>().ok())
+                {
                     stats.mbps = v;
                     saw_rate = true;
                 }
             } else if let Some(val) = s.strip_prefix("total=") {
-                if let Some(v) = val.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) {
+                if let Some(v) = val
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse::<u64>().ok())
+                {
                     stats.frames_tx = v;
                 }
             } else if let Some(val) = s.strip_prefix("pkts=") {
@@ -736,12 +784,20 @@ fn parse_stream_line(stats: &mut NetSessionStats, line: &str) -> ParseOutcome {
         for seg in rest.split('|') {
             let s = seg.trim();
             if s.ends_with("fps") {
-                if let Some(v) = s.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()) {
+                if let Some(v) = s
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse::<f64>().ok())
+                {
                     stats.fps = v;
                     saw_rate = true;
                 }
             } else if s.ends_with("Mbps") {
-                if let Some(v) = s.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()) {
+                if let Some(v) = s
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse::<f64>().ok())
+                {
                     stats.mbps = v;
                     saw_rate = true;
                 }
@@ -863,6 +919,20 @@ fn parse_stream_line(stats: &mut NetSessionStats, line: &str) -> ParseOutcome {
     ParseOutcome::None
 }
 
+pub(crate) fn redact_stream_args(args: &[String]) -> Vec<String> {
+    let mut out = args.to_vec();
+    let mut i = 0usize;
+    while i + 1 < out.len() {
+        if out[i] == "--zpsync" {
+            out[i + 1] = "***".to_owned();
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -902,9 +972,15 @@ mod tests {
         assert!(rx_args.windows(2).any(|w| w == ["--host", "192.168.1.42"]));
         assert!(rx_args.iter().any(|a| a == "--no-hud"));
 
-        let mut st = NetSessionStats { running: true, ..Default::default() };
+        let mut st = NetSessionStats {
+            running: true,
+            ..Default::default()
+        };
         assert_eq!(
-            parse_stream_line(&mut st, "[SENDER] Standby — waiting for client on UDP :9900 (beacon ON)"),
+            parse_stream_line(
+                &mut st,
+                "[SENDER] Standby — waiting for client on UDP :9900 (beacon ON)"
+            ),
             ParseOutcome::StatusOnly
         );
         assert!(!st.peer_attached);
@@ -914,7 +990,10 @@ mod tests {
         );
         assert!(st.peer_attached);
         assert_eq!(
-            parse_stream_line(&mut st, "[ZPSYNC] E2E Crypto: ChaCha20-Poly1305 (X25519 PFS + PSK)"),
+            parse_stream_line(
+                &mut st,
+                "[ZPSYNC] E2E Crypto: ChaCha20-Poly1305 (X25519 PFS + PSK)"
+            ),
             ParseOutcome::StatusOnly
         );
         assert!(st.e2e_crypto.contains("ChaCha20-Poly1305"));
@@ -972,5 +1051,23 @@ mod tests {
         assert_eq!(st.zm_hw_ug, 42);
         assert_eq!(st.zm_pace_cb, 28);
         assert_eq!(st.zm_tlp_sent, 5);
+
+        let raw_args: Vec<String> = [
+            "send",
+            "--host",
+            "auto",
+            "--zpsync",
+            "super-secret-code",
+            "--fps",
+            "120",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let safe_args = redact_stream_args(&raw_args);
+        assert_eq!(
+            safe_args,
+            vec!["send", "--host", "auto", "--zpsync", "***", "--fps", "120"]
+        );
     }
 }
