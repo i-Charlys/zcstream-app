@@ -6,13 +6,24 @@ use crate::state::{find_binary, zcstream_dir};
 
 static BOOTSTRAP_LOCK: Mutex<()> = Mutex::new(());
 
+fn apply_no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 fn tool_in_path(name: &str) -> bool {
-    Command::new(name)
-        .arg("--version")
+    let mut cmd = Command::new(name);
+    cmd.arg("--version")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
+        .stderr(Stdio::null());
+    apply_no_window(&mut cmd);
+    cmd.status().is_ok()
 }
 
 fn ensure_repo_present(repo_name: &str, dir: &Path, log: &mut dyn FnMut(String)) {
@@ -24,21 +35,44 @@ fn ensure_repo_present(repo_name: &str, dir: &Path, log: &mut dyn FnMut(String))
     if let Some(parent) = dir.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if tool_in_path("git") {
-        let status = Command::new("git")
-            .args(["clone", "--depth", "1", &url])
-            .arg(dir)
-            .output();
-        match status {
-            Ok(out) if out.status.success() => {
-                log(format!("Info: `{repo_name}` cloné dans {}", dir.display()));
+    if !tool_in_path("git") {
+        log(format!(
+            "Erreur: `git` introuvable dans le PATH — impossible de cloner `{repo_name}`."
+        ));
+        return;
+    }
+    let mut cmd = Command::new("git");
+    cmd.args(["clone", "--depth", "1", &url]).arg(dir);
+    apply_no_window(&mut cmd);
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            log(format!("Info: `{repo_name}` cloné dans {}", dir.display()));
+        }
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            log(if err.is_empty() {
+                format!("Erreur git clone `{repo_name}` (code {:?})", out.status.code())
+            } else {
+                err
+            });
+        }
+        Err(e) => {
+            log(format!("Erreur git clone `{repo_name}`: {e}"));
+        }
+    }
+}
+
+fn log_process_output(out: &std::process::Output, include_stdout: bool, log: &mut dyn FnMut(String)) {
+    if include_stdout {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if !line.trim().is_empty() {
+                log(line.to_owned());
             }
-            Ok(out) => {
-                log(String::from_utf8_lossy(&out.stderr).trim().to_string());
-            }
-            Err(e) => {
-                log(format!("Erreur git clone `{repo_name}`: {e}"));
-            }
+        }
+    }
+    for line in String::from_utf8_lossy(&out.stderr).lines() {
+        if !line.trim().is_empty() {
+            log(line.to_owned());
         }
     }
 }
@@ -73,18 +107,22 @@ fn run_cmake_configure_and_build(dir: &Path, label: &str, log: &mut dyn FnMut(St
         } else {
             cfg_cmd.args(["-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE=Release"]);
         }
-        if let Ok(out) = cfg_cmd.current_dir(dir).output() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                if !line.trim().is_empty() {
-                    log(line.to_owned());
+        cfg_cmd.current_dir(dir);
+        apply_no_window(&mut cfg_cmd);
+        match cfg_cmd.output() {
+            Ok(out) => {
+                log_process_output(&out, true, log);
+                if !out.status.success() {
+                    log(format!(
+                        "Erreur: configuration CMake échouée (code {:?}).",
+                        out.status.code()
+                    ));
+                    return;
                 }
             }
-            if !out.status.success() {
-                for line in String::from_utf8_lossy(&out.stderr).lines() {
-                    if !line.trim().is_empty() {
-                        log(line.to_owned());
-                    }
-                }
+            Err(e) => {
+                log(format!("Erreur lancement CMake configure: {e}"));
+                return;
             }
         }
     }
@@ -93,18 +131,21 @@ fn run_cmake_configure_and_build(dir: &Path, label: &str, log: &mut dyn FnMut(St
         .map(|n| n.get())
         .unwrap_or(4)
         .to_string();
-    let bld = Command::new("cmake")
+    let mut bld_cmd = Command::new("cmake");
+    bld_cmd
         .args(["--build", "build", "--config", "Release", "-j", &jobs])
-        .current_dir(dir)
-        .output();
-    if let Ok(out) = bld
-        && !out.status.success()
-    {
-        for line in String::from_utf8_lossy(&out.stderr).lines() {
-            if !line.trim().is_empty() {
-                log(line.to_owned());
-            }
+        .current_dir(dir);
+    apply_no_window(&mut bld_cmd);
+    match bld_cmd.output() {
+        Ok(out) if !out.status.success() => {
+            log_process_output(&out, true, log);
+            log(format!(
+                "Erreur: compilation {label} échouée (code {:?}).",
+                out.status.code()
+            ));
         }
+        Err(e) => log(format!("Erreur lancement CMake build: {e}")),
+        Ok(_) => {}
     }
 }
 

@@ -1,0 +1,398 @@
+use rune::{El, col, el, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Keybind, Kit, SegmentedControl, State, Switch,
+};
+
+use crate::icons;
+use crate::net_udp::probe_devices;
+use crate::state::{AppState, NetRole};
+use crate::theme::{UiTheme, grouped_section, mono_tnum, setting_row};
+
+pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
+    let running = s.net_stats.running;
+    let disp_count = s.devices.displays.len();
+    let audio_out_count = s.devices.audio_outs.len();
+    let audio_in_count = s.devices.audio_ins.len();
+
+    let display_label = if s.devices.displays.is_empty() {
+        format!("Écran #{} (principal)", s.net_display_idx)
+    } else {
+        s.devices
+            .displays
+            .get(s.net_display_idx)
+            .map(|d| d.label.clone())
+            .unwrap_or_else(|| format!("Écran #{}", s.net_display_idx))
+    };
+    let audio_out_label = if s.net_audio_out_idx == 0 {
+        "Par défaut (système)".to_owned()
+    } else {
+        s.devices
+            .audio_outs
+            .get(s.net_audio_out_idx - 1)
+            .map(|d| d.label.clone())
+            .unwrap_or_else(|| "Par défaut".to_owned())
+    };
+    let audio_in_label = if s.net_audio_in_idx == 0 {
+        "Par défaut (micro)".to_owned()
+    } else {
+        s.devices
+            .audio_ins
+            .get(s.net_audio_in_idx - 1)
+            .map(|d| d.label.clone())
+            .unwrap_or_else(|| "Par défaut".to_owned())
+    };
+
+    let hw_summary = format!(
+        "{} écran(s) · {} sortie(s) · {} micro(s) · {} manette(s)",
+        disp_count.max(1),
+        audio_out_count,
+        audio_in_count,
+        s.devices.gamepads.len()
+    );
+
+    // 1. INPUTS, GAMEPAD, CLIPBOARD & WINDOW
+    let mut input_rows = vec![
+        setting_row(
+            k,
+            t,
+            "Clavier & Souris",
+            Some(if s.net_role == NetRole::Sender {
+                "Injecte clavier et souris reçus sur cet hôte"
+            } else {
+                "Capture clavier et souris dans la fenêtre de lecture"
+            }),
+            Switch::new(s.net_input_enabled)
+                .label("Clavier & Souris")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.net_input_enabled = !s.net_input_enabled;
+                    }
+                })
+                .build(k)
+                .key("net_sw_input"),
+        ),
+        setting_row(
+            k,
+            t,
+            "Manettes / Gamepad",
+            Some(if s.net_role == NetRole::Sender {
+                "Émule une manette Xbox 360 virtuelle (ViGEm / uinput)"
+            } else {
+                "Transmet les manettes XInput / /dev/input/js* vers l'hôte"
+            }),
+            Switch::new(s.net_gamepad_enabled)
+                .label("Manettes / Gamepad")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.net_gamepad_enabled = !s.net_gamepad_enabled;
+                    }
+                })
+                .build(k)
+                .key("net_sw_gamepad"),
+        ),
+        setting_row(
+            k,
+            t,
+            "Presse-papiers (ZCCB)",
+            Some("Synchronisation bidirectionnelle du texte UTF-8 entre postes"),
+            Switch::new(s.net_clipboard_enabled)
+                .label("Presse-papiers")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.net_clipboard_enabled = !s.net_clipboard_enabled;
+                    }
+                })
+                .build(k)
+                .key("net_sw_clipboard"),
+        ),
+    ];
+
+    if s.net_role == NetRole::Receiver {
+        input_rows.push(setting_row(
+            k,
+            t,
+            "Plein écran au lancement",
+            Some("Ouvre immédiatement la fenêtre en mode sans bordure / plein écran"),
+            Switch::new(s.net_fullscreen)
+                .label("Plein écran")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.net_fullscreen = !s.net_fullscreen;
+                    }
+                })
+                .build(k)
+                .key("net_sw_fullscreen"),
+        ));
+
+        if s.net_input_enabled {
+            let mut mouse_seg = SegmentedControl::new(
+                &["Absolu", "Relatif (FPS)"],
+                Some(if s.net_mouse_relative { 1 } else { 0 }),
+            )
+            .label("Mode souris")
+            .fit();
+            if running {
+                mouse_seg = mouse_seg
+                    .segment_state(0, State::Disabled)
+                    .segment_state(1, State::Disabled);
+            } else {
+                mouse_seg = mouse_seg.on_pick(|s: &mut AppState, idx, _| {
+                    if !s.net_stats.running {
+                        s.net_mouse_relative = idx == 1;
+                    }
+                });
+            }
+            input_rows.push(setting_row(
+                k,
+                t,
+                "Mode souris",
+                Some("Absolu pour le bureau, relatif pour les jeux 3D/FPS"),
+                mouse_seg.build(k).key("net_mouse_mode_seg"),
+            ));
+        }
+
+        input_rows.push(setting_row(
+            k,
+            t,
+            "Raccourcis fenêtre",
+            Some("Plein écran, verrouillage curseur FPS et fermeture rapide"),
+            row()
+                .min_w(0.0)
+                .shrink()
+                .flex_wrap()
+                .center_y()
+                .gap(10.0)
+                .child(Keybind::new(&["F11"]).build(k))
+                .child(Keybind::new(&["Ctrl", "Alt", "Shift", "M"]).build(k))
+                .child(Keybind::new(&["Ctrl", "Alt", "Shift", "Q"]).build(k)),
+        ));
+    }
+
+    let inputs_trailing = row()
+        .min_w(0.0)
+        .shrink()
+        .flex_wrap()
+        .center_y()
+        .gap(10.0)
+        .child(
+            text(hw_summary)
+                .min_w(0.0)
+                .shrink()
+                .wrap()
+                .font(k.ty.small)
+                .color(t.text_muted),
+        )
+        .child(
+            Button::new(if s.devices_probing {
+                "Détection..."
+            } else {
+                "Rafraîchir"
+            })
+            .icon(&icons::REFRESH)
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .disabled(s.devices_probing || running)
+            .on_press(|s: &mut AppState| {
+                s.devices_probing = true;
+                probe_devices(true, s.tx.clone(), s.waker.clone());
+            })
+            .build(k)
+            .key("btn_periph_refresh"),
+        );
+
+    let inputs_section = grouped_section(
+        k,
+        t,
+        "net_periph_panel",
+        Some("Entrées & Fenêtre"),
+        Some(inputs_trailing),
+        input_rows,
+    );
+
+    // 2. DISPLAY & AUDIO 48 kHz ROUTING
+    let mut media_rows = vec![
+        setting_row(
+            k,
+            t,
+            "Audio système (Hôte → Client)",
+            Some("Capture loopback stéréo IMA-ADPCM 48 kHz temps réel"),
+            Switch::new(s.net_audio_enabled)
+                .label("Audio système")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.net_audio_enabled = !s.net_audio_enabled;
+                    }
+                })
+                .build(k)
+                .key("net_sw_audio"),
+        ),
+        setting_row(
+            k,
+            t,
+            "Microphone (Client → Hôte)",
+            Some("Transmet le microphone du poste client vers l'hôte"),
+            Switch::new(s.net_mic_enabled)
+                .label("Microphone")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.net_mic_enabled = !s.net_mic_enabled;
+                    }
+                })
+                .build(k)
+                .key("net_sw_mic"),
+        ),
+    ];
+
+    if s.net_role == NetRole::Sender {
+        media_rows.push(device_stepper_row(
+            k,
+            t,
+            "periph_display",
+            "Écran capturé",
+            display_label,
+            running || disp_count <= 1,
+            move |s| {
+                if !s.net_stats.running && disp_count > 1 {
+                    s.net_display_idx = if s.net_display_idx == 0 {
+                        disp_count - 1
+                    } else {
+                        s.net_display_idx - 1
+                    };
+                }
+            },
+            move |s| {
+                if !s.net_stats.running && disp_count > 1 {
+                    s.net_display_idx = (s.net_display_idx + 1) % disp_count;
+                }
+            },
+        ));
+    }
+
+    media_rows.push(device_stepper_row(
+        k,
+        t,
+        "periph_audio_out",
+        if s.net_role == NetRole::Sender {
+            "Audio hôte (loopback / sortie)"
+        } else {
+            "Périphérique de lecture client"
+        },
+        audio_out_label,
+        running || audio_out_count == 0,
+        move |s| {
+            if !s.net_stats.running && audio_out_count > 0 {
+                let total = audio_out_count + 1;
+                s.net_audio_out_idx = if s.net_audio_out_idx == 0 {
+                    total - 1
+                } else {
+                    s.net_audio_out_idx - 1
+                };
+            }
+        },
+        move |s| {
+            if !s.net_stats.running && audio_out_count > 0 {
+                s.net_audio_out_idx = (s.net_audio_out_idx + 1) % (audio_out_count + 1);
+            }
+        },
+    ));
+
+    if s.net_mic_enabled {
+        media_rows.push(device_stepper_row(
+            k,
+            t,
+            "periph_audio_in",
+            "Entrée microphone",
+            audio_in_label,
+            running || audio_in_count == 0,
+            move |s| {
+                if !s.net_stats.running && audio_in_count > 0 {
+                    let total = audio_in_count + 1;
+                    s.net_audio_in_idx = if s.net_audio_in_idx == 0 {
+                        total - 1
+                    } else {
+                        s.net_audio_in_idx - 1
+                    };
+                }
+            },
+            move |s| {
+                if !s.net_stats.running && audio_in_count > 0 {
+                    s.net_audio_in_idx = (s.net_audio_in_idx + 1) % (audio_in_count + 1);
+                }
+            },
+        ));
+    }
+
+    let media_section = grouped_section(
+        k,
+        t,
+        "periph_audio_card",
+        Some("Affichage & Audio 48 kHz"),
+        None,
+        media_rows,
+    );
+
+    col()
+        .key("peripherals_view")
+        .w_full()
+        .min_w(0.0)
+        .gap(20.0)
+        .child(inputs_section)
+        .child(media_section)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn device_stepper_row(
+    k: &Kit,
+    t: &UiTheme,
+    key: &'static str,
+    label: &str,
+    value: String,
+    disabled: bool,
+    on_dec: impl Fn(&mut AppState) + 'static,
+    on_inc: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let controls = row()
+        .min_w(0.0)
+        .shrink()
+        .center_y()
+        .gap(8.0)
+        .child(
+            Button::new("−")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(disabled)
+                .on_press(on_dec)
+                .build(k)
+                .key("dec"),
+        )
+        .child(
+            el().min_w(80.0)
+                .max_w(240.0)
+                .shrink()
+                .center()
+                .child(text(value).font(mono_tnum(k)).color(t.text_primary).truncate()),
+        )
+        .child(
+            Button::new("+")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(disabled)
+                .on_press(on_inc)
+                .build(k)
+                .key("inc"),
+        );
+
+    setting_row(k, t, label, None, controls).key(key)
+}
