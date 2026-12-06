@@ -97,8 +97,8 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
         setting_row(
             k,
             t,
-            "Presse-papiers (ZCCB)",
-            Some("Synchronisation bidirectionnelle du texte UTF-8 entre postes"),
+            "Presse-papiers (ZCCB + ZCC2 ≤ 64 Ko)",
+            Some("Synchronisation bidirectionnelle du texte UTF-8 et fichiers glissés-déposés (ZCFT)"),
             Switch::new(s.net_clipboard_enabled)
                 .label("Presse-papiers")
                 .hide_label()
@@ -157,13 +157,118 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
                 Some("Absolu pour le bureau, relatif pour les jeux 3D/FPS"),
                 mouse_seg.build(k).key("net_mouse_mode_seg"),
             ));
+
+            let sens_idx = if s.mouse_sens < 0.75 {
+                0
+            } else if s.mouse_sens < 1.25 {
+                1
+            } else if s.mouse_sens < 1.75 {
+                2
+            } else {
+                3
+            };
+            let mut sens_seg =
+                SegmentedControl::new(&["0.5×", "1.0×", "1.5×", "2.0×"], Some(sens_idx))
+                    .label("Sensibilité souris")
+                    .fit();
+            if running {
+                for i in 0..4 {
+                    sens_seg = sens_seg.segment_state(i, State::Disabled);
+                }
+            } else {
+                sens_seg = sens_seg.on_pick(|s: &mut AppState, idx, _| {
+                    if !s.net_stats.running {
+                        s.mouse_sens = match idx {
+                            0 => 0.5,
+                            2 => 1.5,
+                            3 => 2.0,
+                            _ => 1.0,
+                        };
+                    }
+                });
+            }
+            input_rows.push(setting_row(
+                k,
+                t,
+                "Sensibilité souris relative",
+                Some("Multiplicateur appliqué aux déplacements FPS verrouillés"),
+                sens_seg.build(k).key("periph_sens_seg"),
+            ));
+            input_rows.push(setting_row(
+                k,
+                t,
+                "Mode immersif (Touche Win & Alt+Tab)",
+                Some("Capture les raccourcis système Windows tant que la fenêtre a le focus (Ctrl+Alt+Shift+I)"),
+                Switch::new(s.immersive_mode)
+                    .label("Mode immersif")
+                    .hide_label()
+                    .disabled(running)
+                    .on_toggle(|s: &mut AppState| {
+                        if !s.net_stats.running {
+                            s.immersive_mode = !s.immersive_mode;
+                        }
+                    })
+                    .build(k)
+                    .key("periph_sw_immersive"),
+            ));
+            input_rows.push(setting_row(
+                k,
+                t,
+                "Texte Unicode / IME (accents & UTF-16)",
+                Some("Transmet directement les accents, symboles et caractères IME sans conflit de disposition"),
+                Switch::new(s.unicode_ime)
+                    .label("Unicode / IME")
+                    .hide_label()
+                    .disabled(running)
+                    .on_toggle(|s: &mut AppState| {
+                        if !s.net_stats.running {
+                            s.unicode_ime = !s.unicode_ime;
+                        }
+                    })
+                    .build(k)
+                    .key("periph_sw_unicode"),
+            ));
+            input_rows.push(setting_row(
+                k,
+                t,
+                "Défilement naturel",
+                Some("Inverse le sens vertical et horizontal de la molette / trackpad"),
+                Switch::new(s.natural_scroll)
+                    .label("Défilement naturel")
+                    .hide_label()
+                    .disabled(running)
+                    .on_toggle(|s: &mut AppState| {
+                        if !s.net_stats.running {
+                            s.natural_scroll = !s.natural_scroll;
+                        }
+                    })
+                    .build(k)
+                    .key("periph_sw_natscroll"),
+            ));
+            input_rows.push(setting_row(
+                k,
+                t,
+                "Inverser Ctrl ↔ Win / Meta",
+                Some("Pratique entre claviers macOS et PC Windows"),
+                Switch::new(s.swap_meta_ctrl)
+                    .label("Inverser Ctrl/Meta")
+                    .hide_label()
+                    .disabled(running)
+                    .on_toggle(|s: &mut AppState| {
+                        if !s.net_stats.running {
+                            s.swap_meta_ctrl = !s.swap_meta_ctrl;
+                        }
+                    })
+                    .build(k)
+                    .key("periph_sw_swapmeta"),
+            ));
         }
 
         input_rows.push(setting_row(
             k,
             t,
             "Raccourcis fenêtre",
-            Some("Plein écran, verrouillage curseur FPS et fermeture rapide"),
+            Some("Plein écran, souris FPS, mode immersif et fermeture rapide"),
             row()
                 .min_w(0.0)
                 .shrink()
@@ -172,6 +277,7 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
                 .gap(10.0)
                 .child(Keybind::new(&["F11"]).build(k))
                 .child(Keybind::new(&["Ctrl", "Alt", "Shift", "M"]).build(k))
+                .child(Keybind::new(&["Ctrl", "Alt", "Shift", "I"]).build(k))
                 .child(Keybind::new(&["Ctrl", "Alt", "Shift", "Q"]).build(k)),
         ));
     }
@@ -256,6 +362,23 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
     ];
 
     if s.net_role == NetRole::Sender {
+        media_rows.push(setting_row(
+            k,
+            t,
+            "Couper les haut-parleurs de l'hôte",
+            Some("Rend l'hôte silencieux pendant le stream (restauré automatiquement à l'arrêt)"),
+            Switch::new(s.mute_host)
+                .label("Muet hôte")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.mute_host = !s.mute_host;
+                    }
+                })
+                .build(k)
+                .key("periph_sw_mute_host"),
+        ));
         media_rows.push(device_stepper_row(
             k,
             t,
@@ -309,6 +432,23 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
     ));
 
     if s.net_mic_enabled {
+        media_rows.push(setting_row(
+            k,
+            t,
+            "Annulation d'écho acoustique (AEC)",
+            Some("Filtre NLMS 64 taps clean-room pour éviter l'écho en chat vocal"),
+            Switch::new(s.aec_enabled)
+                .label("AEC NLMS")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.aec_enabled = !s.aec_enabled;
+                    }
+                })
+                .build(k)
+                .key("periph_sw_aec"),
+        ));
         media_rows.push(device_stepper_row(
             k,
             t,

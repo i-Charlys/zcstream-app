@@ -1,10 +1,11 @@
 use rune::{Color, El, TextEdit, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, Progress, Switch, TextInput,
+    Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedControl, State, Switch, TextInput,
 };
 
 use crate::state::{
-    AppState, NetConnectMode, NetRole, RESOLUTIONS, StreamCodec, host_supports_rio,
+    AppState, NetConnectMode, NetRole, PacingMode, RESOLUTIONS, ScaleMode, StreamCodec,
+    VsyncMode, host_supports_rio,
 };
 use crate::theme::{UiTheme, grouped_section, mono_tnum, row_title, setting_row};
 
@@ -56,6 +57,22 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
                     StreamCodec::Nvenc,
                     "NVENC H.264",
                     "Encodeur matériel zéro-copie VRAM via nvEncodeAPI64 (Windows x64 NVIDIA)",
+                ),
+                codec_row(
+                    s,
+                    k,
+                    t,
+                    StreamCodec::H264,
+                    "H.264 Universel (NVENC / AMD / Intel)",
+                    "NVENC direct sur NVIDIA ou Media Foundation matériel/universel sur AMD & Intel",
+                ),
+                codec_row(
+                    s,
+                    k,
+                    t,
+                    StreamCodec::Hevc,
+                    "HEVC / H.265 Matériel",
+                    "Compression ~35% plus efficace via NVENC HEVC / Media Foundation (Windows)",
                 ),
                 codec_row(
                     s,
@@ -466,6 +483,186 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
         net_rows,
     );
 
+    let pace_idx = match s.pacing_mode {
+        PacingMode::UltraLow => 0,
+        PacingMode::Balanced => 1,
+        PacingMode::Smooth => 2,
+    };
+    let mut pace_seg = SegmentedControl::new(&["Ultra-Low", "Équilibré", "Fluide"], Some(pace_idx))
+        .label("Cadencement RX")
+        .fit();
+    if running {
+        for i in 0..3 {
+            pace_seg = pace_seg.segment_state(i, State::Disabled);
+        }
+    } else {
+        pace_seg = pace_seg.on_pick(|s: &mut AppState, idx, _| {
+            if !s.net_stats.running {
+                s.pacing_mode = match idx {
+                    0 => PacingMode::UltraLow,
+                    2 => PacingMode::Smooth,
+                    _ => PacingMode::Balanced,
+                };
+            }
+        });
+    }
+
+    let mut render_rows = vec![setting_row(
+        k,
+        t,
+        "Cadencement & Gigue",
+        Some("Ultra-Low réduit le buffer d'attente, Fluide lisse les micro-saccades Wi-Fi"),
+        pace_seg.build(k).key("video_pace_seg"),
+    )];
+
+    render_rows.push(setting_row(
+        k,
+        t,
+        "Curseur matériel séparé (ZCCR)",
+        Some("Transmet le curseur hors flux vidéo pour une réactivité instantanée"),
+        Switch::new(s.hw_cursor)
+            .label("Curseur séparé")
+            .hide_label()
+            .disabled(running)
+            .on_toggle(|s: &mut AppState| {
+                if !s.net_stats.running {
+                    s.hw_cursor = !s.hw_cursor;
+                }
+            })
+            .build(k)
+            .key("video_sw_hw_cursor"),
+    ));
+
+    if s.net_role == NetRole::Receiver {
+        let scale_idx = match s.scale_mode {
+            ScaleMode::Fit => 0,
+            ScaleMode::Stretch => 1,
+            ScaleMode::Fill => 2,
+            ScaleMode::Integer => 3,
+        };
+        let mut scale_seg =
+            SegmentedControl::new(&["Ajuster", "Étirer", "Remplir", "Entier ×N"], Some(scale_idx))
+                .label("Mise à l'échelle")
+                .fit();
+        if running {
+            for i in 0..4 {
+                scale_seg = scale_seg.segment_state(i, State::Disabled);
+            }
+        } else {
+            scale_seg = scale_seg.on_pick(|s: &mut AppState, idx, _| {
+                if !s.net_stats.running {
+                    s.scale_mode = match idx {
+                        1 => ScaleMode::Stretch,
+                        2 => ScaleMode::Fill,
+                        3 => ScaleMode::Integer,
+                        _ => ScaleMode::Fit,
+                    };
+                }
+            });
+        }
+        render_rows.push(setting_row(
+            k,
+            t,
+            "Mise à l'échelle",
+            Some("Ratio d'image dans la fenêtre de lecture"),
+            scale_seg.build(k).key("video_scale_seg"),
+        ));
+
+        let vsync_idx = match s.vsync_mode {
+            VsyncMode::Off => 0,
+            VsyncMode::On => 1,
+            VsyncMode::Adaptive => 2,
+        };
+        let mut vsync_seg =
+            SegmentedControl::new(&["Off", "V-Sync", "Adaptatif"], Some(vsync_idx))
+                .label("Synchronisation verticale")
+                .fit();
+        if running {
+            for i in 0..3 {
+                vsync_seg = vsync_seg.segment_state(i, State::Disabled);
+            }
+        } else {
+            vsync_seg = vsync_seg.on_pick(|s: &mut AppState, idx, _| {
+                if !s.net_stats.running {
+                    s.vsync_mode = match idx {
+                        1 => VsyncMode::On,
+                        2 => VsyncMode::Adaptive,
+                        _ => VsyncMode::Off,
+                    };
+                }
+            });
+        }
+        render_rows.push(setting_row(
+            k,
+            t,
+            "V-Sync DXGI",
+            Some("Off pour zéro latence (Allow Tearing), Adaptatif en cas de baisse de FPS"),
+            vsync_seg.build(k).key("video_vsync_seg"),
+        ));
+
+        render_rows.push(setting_row(
+            k,
+            t,
+            "Gamme colorimétrique complète (0-255)",
+            Some("Active la plage RGB complète BT.709 au lieu de 16-235 limité"),
+            Switch::new(s.full_range)
+                .label("Gamme complète")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.full_range = !s.full_range;
+                    }
+                })
+                .build(k)
+                .key("video_sw_fullrange"),
+        ));
+    } else {
+        render_rows.push(setting_row(
+            k,
+            t,
+            "Adapter résolution de l'hôte",
+            Some("Change temporairement l'écran Windows pour correspondre au flux (restauré à l'arrêt)"),
+            Switch::new(s.match_display)
+                .label("Adapter écran")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.match_display = !s.match_display;
+                    }
+                })
+                .build(k)
+                .key("video_sw_match_disp"),
+        ));
+        render_rows.push(setting_row(
+            k,
+            t,
+            "Écran virtuel IDD (si présent)",
+            Some("Se rattache automatiquement à un pilote d'affichage virtuel Windows installé"),
+            Switch::new(s.virtual_display)
+                .label("Écran virtuel")
+                .hide_label()
+                .disabled(running)
+                .on_toggle(|s: &mut AppState| {
+                    if !s.net_stats.running {
+                        s.virtual_display = !s.virtual_display;
+                    }
+                })
+                .build(k)
+                .key("video_sw_virt_disp"),
+        ));
+    }
+
+    let render_section = grouped_section(
+        k,
+        t,
+        "video_render_card",
+        Some("Affichage, Latence & Rendu"),
+        None,
+        render_rows,
+    );
+
     let mut page = col()
         .key("video_view")
         .w_full()
@@ -473,7 +670,8 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
         .gap(20.0)
         .child(codec_section)
         .child(res_section)
-        .child(net_section);
+        .child(net_section)
+        .child(render_section);
 
     if s.net_connect_mode == NetConnectMode::ZpSync {
         let zp_section = grouped_section(
@@ -594,6 +792,8 @@ fn codec_row(
         .key(match codec {
             StreamCodec::Zcvid => "codec_zcvid",
             StreamCodec::Nvenc => "codec_nvenc",
+            StreamCodec::H264 => "codec_h264",
+            StreamCodec::Hevc => "codec_hevc",
             StreamCodec::Pyrowave => "codec_pyrowave",
         })
         .role("radio")

@@ -104,6 +104,8 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>, k: &Kit) -> El {
     let codec_name = match s.net_codec {
         StreamCodec::Zcvid => "Zcvid",
         StreamCodec::Nvenc => "NVENC",
+        StreamCodec::H264 => "H.264",
+        StreamCodec::Hevc => "HEVC",
         StreamCodec::Pyrowave => "Pyrowave",
     };
 

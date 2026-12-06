@@ -173,6 +173,7 @@ fn seed_connect_scene(s: &mut AppState) {
         mouse_relative: true,
         fullscreen: true,
         clipboard: true,
+        mac_addr: String::new(),
     }];
 }
 
@@ -486,6 +487,7 @@ GAMEPAD|0|XInput Controller #1\n";
             zcmath_rc: false,
             audio_out: "2".to_owned(),
             audio_in: "1".to_owned(),
+            ..Default::default()
         };
         let tx_args = net_udp::build_stream_args(
             crate::state::NetRole::Sender,
@@ -579,6 +581,7 @@ GAMEPAD|0|XInput Controller #1\n";
             mouse_relative: false,
             fullscreen: true,
             clipboard: true,
+            mac_addr: String::new(),
         };
         let tsv = profiles::serialize_hosts(std::slice::from_ref(&host));
         let back = profiles::deserialize_hosts(&tsv);
@@ -826,6 +829,7 @@ GAMEPAD|0|XInput Controller #1\n";
             mouse_relative: false,
             fullscreen: false,
             clipboard: true,
+            mac_addr: String::new(),
         };
         s.apply_saved_host(&fav);
         assert_eq!(s.zp_secret_edit.text, "my-secret");
@@ -854,5 +858,121 @@ GAMEPAD|0|XInput Controller #1\n";
         assert_eq!(c1.len(), 12);
         assert!(c1.starts_with("zc-"));
         assert_ne!(c1, c2);
+    }
+
+    #[test]
+    fn hosts_v1_v2_wol_mdns_and_new_cli_args_work() {
+        // v1 (15 columns) -> empty mac_addr; v2 (16 columns) -> preserves mac_addr
+        let v1_tsv = "Legacy\t0\t0\t192.168.1.10\t9900\t\tzcvid\t1920\t1080\t120\t50\t1\t0\t0\t1\n";
+        let v1_parsed = profiles::deserialize_hosts(v1_tsv);
+        assert_eq!(v1_parsed.len(), 1);
+        assert_eq!(v1_parsed[0].mac_addr, "");
+
+        let mut v2 = v1_parsed[0].clone();
+        v2.mac_addr = "AA:BB:CC:DD:EE:FF".to_owned();
+        let v2_tsv = profiles::serialize_hosts(std::slice::from_ref(&v2));
+        let v2_parsed = profiles::deserialize_hosts(&v2_tsv);
+        assert_eq!(v2_parsed, vec![v2]);
+
+        let mac = profiles::parse_mac_addr("aa-bb-cc-dd-ee-ff").expect("mac parses");
+        assert_eq!(mac, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+        assert!(profiles::parse_mac_addr("bad-mac").is_none());
+        let wol = profiles::build_wol_packet(mac);
+        assert_eq!(wol.len(), 102);
+        assert_eq!(&wol[0..6], &[0xFF; 6]);
+        assert_eq!(&wol[6..12], &mac);
+        assert_eq!(&wol[96..102], &mac);
+
+        let mq = profiles::build_mdns_query();
+        assert!(mq.len() > 16);
+        // Crafted PTR+SRV+A mDNS response matching zc_mdns_build_response
+        let mut resp = vec![
+            0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
+        ];
+        resp.extend_from_slice(&[5, b'm', b'y', b'p', b'c', b'1', 0, 0, 33, 0, 1, 0, 0, 0, 60, 0, 7, 0, 0, 0, 0, 0x26, 0xAC, 0]);
+        resp.extend_from_slice(&[5, b'm', b'y', b'p', b'c', b'1', 0, 0, 16, 0, 1, 0, 0, 0, 60, 0, 20, 19]);
+        resp.extend_from_slice(b"codec=hevc;fps=144;");
+        resp.extend_from_slice(&[5, b'm', b'y', b'p', b'c', b'1', 0, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 0, 42]);
+        let dh = profiles::parse_mdns_response(&resp, "127.0.0.1").expect("mdns response parses");
+        assert_eq!(dh.name, "mypc1");
+        assert_eq!(dh.ip, "10.0.0.42");
+        assert_eq!(dh.port, 0x26AC);
+        assert_eq!(dh.codec, "hevc");
+        assert_eq!(dh.fps, 144);
+
+        let opts = net_udp::PeriphLaunchOpts {
+            psk: "4242".to_owned(),
+            pacing: "ultra-low".to_owned(),
+            scale_mode: "integer".to_owned(),
+            vsync_mode: "adaptive".to_owned(),
+            full_range: true,
+            match_display: true,
+            virtual_display: true,
+            hw_cursor: true,
+            mute_host: true,
+            aec: true,
+            immersive: true,
+            unicode_ime: false,
+            mouse_sens: 1.5,
+            natural_scroll: true,
+            swap_meta_ctrl: true,
+            max_clients: 4,
+            guest_input: false,
+            host2: "10.0.0.2".to_owned(),
+            port2: 9902,
+            ..Default::default()
+        };
+        let rx_args = net_udp::build_stream_args(
+            crate::state::NetRole::Receiver,
+            crate::state::NetConnectMode::DirectUdp,
+            crate::state::StreamCodec::Hevc,
+            2560,
+            1440,
+            "192.168.1.99",
+            9900,
+            None,
+            120,
+            0,
+            1,
+            true,
+            &opts,
+        );
+        assert!(rx_args.windows(2).any(|w| w == ["--codec", "hevc"]));
+        assert!(rx_args.windows(2).any(|w| w == ["--pin", "4242"]));
+        assert!(rx_args.windows(2).any(|w| w == ["--pacing", "ultra-low"]));
+        assert!(rx_args.windows(2).any(|w| w == ["--scale", "integer"]));
+        assert!(rx_args.windows(2).any(|w| w == ["--vsync", "adaptive"]));
+        assert!(rx_args.windows(2).any(|w| w == ["--color-range", "full"]));
+        assert!(rx_args.contains(&"--immersive".to_owned()));
+        assert!(rx_args.contains(&"--no-unicode".to_owned()));
+        assert!(rx_args.windows(2).any(|w| w == ["--mouse-sens", "1.50"]));
+        assert!(rx_args.contains(&"--natural-scroll".to_owned()));
+        assert!(rx_args.contains(&"--swap-meta-ctrl".to_owned()));
+        assert!(rx_args.contains(&"--hw-cursor".to_owned()));
+        assert!(rx_args.contains(&"--aec".to_owned()));
+        assert!(rx_args.windows(2).any(|w| w == ["--port2", "9902"]));
+
+        let tx_args = net_udp::build_stream_args(
+            crate::state::NetRole::Sender,
+            crate::state::NetConnectMode::DirectUdp,
+            crate::state::StreamCodec::H264,
+            1920,
+            1080,
+            "auto",
+            9900,
+            None,
+            120,
+            25,
+            1,
+            true,
+            &opts,
+        );
+        assert!(tx_args.windows(2).any(|w| w == ["--codec", "h264"]));
+        assert!(tx_args.contains(&"--match-display".to_owned()));
+        assert!(tx_args.contains(&"--virtual-display".to_owned()));
+        assert!(tx_args.contains(&"--mute-host".to_owned()));
+        assert!(tx_args.windows(2).any(|w| w == ["--max-clients", "4"]));
+        assert!(tx_args.windows(2).any(|w| w == ["--guest-input", "view-only"]));
+        assert!(tx_args.windows(2).any(|w| w == ["--host2", "10.0.0.2"]));
     }
 }

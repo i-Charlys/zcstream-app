@@ -1,6 +1,6 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -41,6 +41,64 @@ pub struct PeriphLaunchOpts {
     pub zcmath_rc: bool,
     pub audio_out: String,
     pub audio_in: String,
+    pub psk: String,
+    pub pacing: String,
+    pub scale_mode: String,
+    pub vsync_mode: String,
+    pub full_range: bool,
+    pub match_display: bool,
+    pub virtual_display: bool,
+    pub hw_cursor: bool,
+    pub mute_host: bool,
+    pub aec: bool,
+    pub immersive: bool,
+    pub unicode_ime: bool,
+    pub mouse_sens: f32,
+    pub natural_scroll: bool,
+    pub swap_meta_ctrl: bool,
+    pub max_clients: u8,
+    pub guest_input: bool,
+    pub host2: String,
+    pub port2: u16,
+}
+
+impl Default for PeriphLaunchOpts {
+    fn default() -> Self {
+        Self {
+            display_idx: 0,
+            input: true,
+            mouse_relative: false,
+            gamepad: true,
+            audio: true,
+            mic: false,
+            clipboard: true,
+            fullscreen: false,
+            hud: true,
+            zcmath_link_ctrl: true,
+            zcmath_rc: false,
+            audio_out: "default".to_owned(),
+            audio_in: "default".to_owned(),
+            psk: String::new(),
+            pacing: "balanced".to_owned(),
+            scale_mode: "fit".to_owned(),
+            vsync_mode: "off".to_owned(),
+            full_range: false,
+            match_display: false,
+            virtual_display: false,
+            hw_cursor: false,
+            mute_host: false,
+            aec: false,
+            immersive: false,
+            unicode_ime: true,
+            mouse_sens: 1.0,
+            natural_scroll: false,
+            swap_meta_ctrl: false,
+            max_clients: 1,
+            guest_input: true,
+            host2: String::new(),
+            port2: 0,
+        }
+    }
 }
 
 pub fn parse_device_list(raw: &str) -> DeviceCatalog {
@@ -311,6 +369,67 @@ pub fn build_stream_args(
     {
         args.extend(["--audio-in".to_owned(), periph.audio_in.clone()]);
     }
+    if connect_mode == NetConnectMode::DirectUdp && !periph.psk.trim().is_empty() {
+        args.extend(["--pin".to_owned(), periph.psk.trim().to_owned()]);
+    }
+    if !periph.pacing.is_empty() && periph.pacing != "balanced" {
+        args.extend(["--pacing".to_owned(), periph.pacing.clone()]);
+    }
+    if role == NetRole::Receiver {
+        if !periph.scale_mode.is_empty() && periph.scale_mode != "fit" {
+            args.extend(["--scale".to_owned(), periph.scale_mode.clone()]);
+        }
+        if !periph.vsync_mode.is_empty() && periph.vsync_mode != "off" {
+            args.extend(["--vsync".to_owned(), periph.vsync_mode.clone()]);
+        }
+        if periph.full_range {
+            args.extend(["--color-range".to_owned(), "full".to_owned()]);
+        }
+        if periph.immersive {
+            args.push("--immersive".to_owned());
+        }
+        if !periph.unicode_ime {
+            args.push("--no-unicode".to_owned());
+        }
+        if (periph.mouse_sens - 1.0).abs() > 0.01 {
+            args.extend(["--mouse-sens".to_owned(), format!("{:.2}", periph.mouse_sens)]);
+        }
+        if periph.natural_scroll {
+            args.push("--natural-scroll".to_owned());
+        }
+        if periph.swap_meta_ctrl {
+            args.push("--swap-meta-ctrl".to_owned());
+        }
+    } else {
+        if periph.match_display {
+            args.push("--match-display".to_owned());
+        }
+        if periph.virtual_display {
+            args.push("--virtual-display".to_owned());
+        }
+        if periph.mute_host {
+            args.push("--mute-host".to_owned());
+        }
+        if periph.max_clients > 1 {
+            args.extend(["--max-clients".to_owned(), periph.max_clients.to_string()]);
+            args.extend([
+                "--guest-input".to_owned(),
+                if periph.guest_input { "allow" } else { "view-only" }.to_owned(),
+            ]);
+        }
+        if connect_mode == NetConnectMode::DirectUdp && !periph.host2.trim().is_empty() {
+            args.extend(["--host2".to_owned(), periph.host2.trim().to_owned()]);
+        }
+    }
+    if connect_mode == NetConnectMode::DirectUdp && periph.port2 > 0 {
+        args.extend(["--port2".to_owned(), periph.port2.to_string()]);
+    }
+    if periph.hw_cursor {
+        args.push("--hw-cursor".to_owned());
+    }
+    if periph.aec {
+        args.push("--aec".to_owned());
+    }
     args
 }
 
@@ -425,23 +544,28 @@ fn format_exit_status(status: ExitStatus) -> String {
     "code inconnu".to_owned()
 }
 
-fn terminate_child(child: &mut Child) -> Option<ExitStatus> {
+pub(crate) fn terminate_child(child: &mut Child, stdin: Option<ChildStdin>) -> Option<ExitStatus> {
+    use std::time::Instant;
+    if let Some(mut sin) = stdin {
+        let _ = sin.write_all(b"QUIT\n");
+        let _ = sin.flush();
+        drop(sin);
+    }
     #[cfg(unix)]
     {
-        use std::time::Instant;
         let pid_str = child.id().to_string();
         let _ = Command::new("kill")
             .args(["-TERM", &pid_str])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        let deadline = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(st)) => return Some(st),
-                Ok(None) => thread::sleep(Duration::from_millis(15)),
-                Err(_) => break,
-            }
+    }
+    let deadline = Instant::now() + Duration::from_millis(700);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(st)) => return Some(st),
+            Ok(None) => thread::sleep(Duration::from_millis(15)),
+            Err(_) => break,
         }
     }
     let _ = child.kill();
@@ -536,6 +660,7 @@ pub fn start_network_session(
         let mut cmd = Command::new(&exe_path);
         cmd.args(&args)
             .current_dir(&work_dir)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         apply_no_window(&mut cmd);
@@ -552,6 +677,7 @@ pub fn start_network_session(
             }
         };
 
+        let mut child_stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
@@ -631,7 +757,7 @@ pub fn start_network_session(
         let exit_status: Option<ExitStatus> = loop {
             if stop.load(Ordering::Relaxed) {
                 user_stopped = true;
-                break terminate_child(&mut child);
+                break terminate_child(&mut child, child_stdin.take());
             }
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
@@ -953,6 +1079,7 @@ mod tests {
             zcmath_rc: false,
             audio_out: "default".to_owned(),
             audio_in: "default".to_owned(),
+            ..Default::default()
         };
         let rx_args = build_stream_args(
             NetRole::Receiver,
@@ -1068,6 +1195,72 @@ mod tests {
         assert_eq!(
             safe_args,
             vec!["send", "--host", "auto", "--zpsync", "***", "--fps", "120"]
+        );
+    }
+
+    #[test]
+    fn terminate_child_graceful_exit_on_stdin_quit() {
+        use std::time::Instant;
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args([
+                "/V:ON",
+                "/C",
+                "set /p line= & if \"!line!\"==\"QUIT\" (exit 0) else (exit 3)",
+            ]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "read line && [ \"$line\" = \"QUIT\" ]"]);
+            c
+        };
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        apply_no_window(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn cooperative child");
+        let stdin = child.stdin.take();
+        let t0 = Instant::now();
+        let st = terminate_child(&mut child, stdin).expect("exit status");
+        let elapsed = t0.elapsed();
+        assert!(st.success(), "expected graceful exit 0, got {st:?}");
+        assert!(
+            elapsed < Duration::from_millis(650),
+            "expected graceful exit before 700ms timeout, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn terminate_child_kills_after_grace_timeout() {
+        use std::time::Instant;
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "10", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("10");
+            c
+        };
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        apply_no_window(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn stubborn child");
+        let stdin = child.stdin.take();
+        let t0 = Instant::now();
+        let st = terminate_child(&mut child, stdin).expect("exit status");
+        let elapsed = t0.elapsed();
+        assert!(!st.success(), "expected killed status, got {st:?}");
+        assert!(
+            elapsed >= Duration::from_millis(650),
+            "expected >=650ms graceful wait before kill, took {elapsed:?}"
         );
     }
 }

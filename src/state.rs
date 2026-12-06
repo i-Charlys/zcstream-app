@@ -261,6 +261,8 @@ pub enum NetConnectMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamCodec {
     Nvenc,
+    H264,
+    Hevc,
     Pyrowave,
     Zcvid,
 }
@@ -269,6 +271,8 @@ impl StreamCodec {
     pub fn as_arg(self) -> &'static str {
         match self {
             StreamCodec::Nvenc => "nvenc",
+            StreamCodec::H264 => "h264",
+            StreamCodec::Hevc => "hevc",
             StreamCodec::Pyrowave => "pyrowave",
             StreamCodec::Zcvid => "zcvid",
         }
@@ -278,8 +282,62 @@ impl StreamCodec {
     pub fn is_supported_on_platform(self) -> bool {
         match self {
             StreamCodec::Nvenc => host_supports_nvenc(),
+            StreamCodec::H264 | StreamCodec::Hevc => host_supports_rio(),
             StreamCodec::Pyrowave => host_supports_pyrowave(),
             StreamCodec::Zcvid => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleMode {
+    Fit,
+    Stretch,
+    Fill,
+    Integer,
+}
+
+impl ScaleMode {
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            ScaleMode::Fit => "fit",
+            ScaleMode::Stretch => "stretch",
+            ScaleMode::Fill => "fill",
+            ScaleMode::Integer => "integer",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VsyncMode {
+    Off,
+    On,
+    Adaptive,
+}
+
+impl VsyncMode {
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            VsyncMode::Off => "off",
+            VsyncMode::On => "on",
+            VsyncMode::Adaptive => "adaptive",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacingMode {
+    UltraLow,
+    Balanced,
+    Smooth,
+}
+
+impl PacingMode {
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            PacingMode::UltraLow => "ultra-low",
+            PacingMode::Balanced => "balanced",
+            PacingMode::Smooth => "smooth",
         }
     }
 }
@@ -425,7 +483,7 @@ impl SessionGuard {
     pub fn shutdown(&mut self) {
         self.signal_stop();
         if let Some(fin) = &self.finished {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(450);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
             while !fin.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -486,6 +544,28 @@ pub struct AppState {
     pub net_audio_in_idx: usize,
     pub devices: DeviceCatalog,
     pub devices_probing: bool,
+    // Parsec / Moonlight parity controls
+    pub scale_mode: ScaleMode,
+    pub vsync_mode: VsyncMode,
+    pub pacing_mode: PacingMode,
+    pub full_range: bool,
+    pub match_display: bool,
+    pub virtual_display: bool,
+    pub hw_cursor: bool,
+    pub immersive_mode: bool,
+    pub unicode_ime: bool,
+    pub mouse_sens: f32,
+    pub natural_scroll: bool,
+    pub swap_meta_ctrl: bool,
+    pub aec_enabled: bool,
+    pub mute_host: bool,
+    pub lan_pin_edit: TextEdit,
+    pub max_clients: u8,
+    pub guest_input_allowed: bool,
+    pub mp_peer2_edit: TextEdit,
+    pub mp_port2_edit: TextEdit,
+    pub host_mac_edit: TextEdit,
+    pub wol_feedback: Option<String>,
     // Parsec/Moonlight quick profiles & LAN discovery
     pub saved_hosts: Vec<SavedHost>,
     pub save_host_name_edit: TextEdit,
@@ -561,6 +641,27 @@ impl Default for AppState {
             net_audio_in_idx: 0,
             devices: DeviceCatalog::default(),
             devices_probing: false,
+            scale_mode: ScaleMode::Fit,
+            vsync_mode: VsyncMode::Off,
+            pacing_mode: PacingMode::Balanced,
+            full_range: false,
+            match_display: false,
+            virtual_display: false,
+            hw_cursor: false,
+            immersive_mode: false,
+            unicode_ime: true,
+            mouse_sens: 1.0,
+            natural_scroll: false,
+            swap_meta_ctrl: false,
+            aec_enabled: false,
+            mute_host: false,
+            lan_pin_edit: TextEdit::new(""),
+            max_clients: 1,
+            guest_input_allowed: true,
+            mp_peer2_edit: TextEdit::new(""),
+            mp_port2_edit: TextEdit::new(""),
+            host_mac_edit: TextEdit::new(""),
+            wol_feedback: None,
             saved_hosts: Vec::new(),
             save_host_name_edit,
             lan_hosts: Vec::new(),
@@ -599,6 +700,7 @@ impl AppState {
     pub fn is_codec_supported(&self, codec: StreamCodec) -> bool {
         match codec {
             StreamCodec::Nvenc => host_supports_nvenc() && self.has_nvidia_gpu(),
+            StreamCodec::H264 | StreamCodec::Hevc => host_supports_rio(),
             StreamCodec::Pyrowave => host_supports_pyrowave(),
             StreamCodec::Zcvid => true,
         }
@@ -707,6 +809,7 @@ impl AppState {
             mouse_relative: self.net_mouse_relative,
             fullscreen: self.net_fullscreen,
             clipboard: self.net_clipboard_enabled,
+            mac_addr: self.host_mac_edit.text.trim().to_owned(),
         };
         if let Some(pos) = self.saved_hosts.iter().position(|x| x.name == final_name) {
             self.saved_hosts[pos] = entry;
@@ -753,6 +856,8 @@ impl AppState {
         self.zp_local_port_edit = TextEdit::new("");
         self.net_codec = match h.codec.as_str() {
             "nvenc" if self.is_codec_supported(StreamCodec::Nvenc) => StreamCodec::Nvenc,
+            "h264" if self.is_codec_supported(StreamCodec::H264) => StreamCodec::H264,
+            "hevc" if self.is_codec_supported(StreamCodec::Hevc) => StreamCodec::Hevc,
             "pyrowave" if self.is_codec_supported(StreamCodec::Pyrowave) => StreamCodec::Pyrowave,
             _ => StreamCodec::Zcvid,
         };
@@ -775,6 +880,7 @@ impl AppState {
         self.net_mouse_relative = h.mouse_relative;
         self.net_fullscreen = h.fullscreen;
         self.net_clipboard_enabled = h.clipboard;
+        self.host_mac_edit = TextEdit::new(&h.mac_addr);
         self.net_stats.status_msg = format!("Favori « {} » chargé.", h.name);
     }
 
@@ -790,6 +896,8 @@ impl AppState {
         self.net_port_edit = TextEdit::new(port.to_string());
         self.net_codec = match d.codec.as_str() {
             "nvenc" if self.is_codec_supported(StreamCodec::Nvenc) => StreamCodec::Nvenc,
+            "h264" if self.is_codec_supported(StreamCodec::H264) => StreamCodec::H264,
+            "hevc" if self.is_codec_supported(StreamCodec::Hevc) => StreamCodec::Hevc,
             "pyrowave" if self.is_codec_supported(StreamCodec::Pyrowave) => StreamCodec::Pyrowave,
             _ => StreamCodec::Zcvid,
         };
@@ -840,6 +948,8 @@ impl AppState {
         if let Some(ref c) = inv.codec {
             self.net_codec = match c.as_str() {
                 "nvenc" if self.is_codec_supported(StreamCodec::Nvenc) => StreamCodec::Nvenc,
+                "h264" if self.is_codec_supported(StreamCodec::H264) => StreamCodec::H264,
+                "hevc" if self.is_codec_supported(StreamCodec::Hevc) => StreamCodec::Hevc,
                 "pyrowave" if self.is_codec_supported(StreamCodec::Pyrowave) => {
                     StreamCodec::Pyrowave
                 }
@@ -1025,6 +1135,25 @@ impl AppState {
             zcmath_rc: self.zcmath_rc,
             audio_out,
             audio_in,
+            psk: self.lan_pin_edit.text.trim().to_owned(),
+            pacing: self.pacing_mode.as_arg().to_owned(),
+            scale_mode: self.scale_mode.as_arg().to_owned(),
+            vsync_mode: self.vsync_mode.as_arg().to_owned(),
+            full_range: self.full_range,
+            match_display: self.match_display,
+            virtual_display: self.virtual_display,
+            hw_cursor: self.hw_cursor,
+            mute_host: self.mute_host,
+            aec: self.aec_enabled,
+            immersive: self.immersive_mode,
+            unicode_ime: self.unicode_ime,
+            mouse_sens: self.mouse_sens,
+            natural_scroll: self.natural_scroll,
+            swap_meta_ctrl: self.swap_meta_ctrl,
+            max_clients: self.max_clients,
+            guest_input: self.guest_input_allowed,
+            host2: self.mp_peer2_edit.text.trim().to_owned(),
+            port2: self.mp_port2_edit.text.trim().parse().unwrap_or(0),
         };
         self.net_fps = fps;
         self.net_bitrate_mbps = bitrate_mbps;

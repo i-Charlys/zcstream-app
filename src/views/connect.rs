@@ -4,9 +4,12 @@ use rune_kit::{
 };
 
 use crate::icons;
-use crate::profiles::{DiscoveredHost, SavedHost, format_invite_link, generate_invite_code};
+use crate::profiles::{
+    DiscoveredHost, SavedHost, format_invite_link, generate_invite_code, send_wake_on_lan,
+};
 use crate::state::{AppState, NetConnectMode, NetRole, StreamPreset};
 use crate::theme::{UiTheme, flat_dot, grouped_section, mono_tnum, row_title, setting_row};
+use rune_kit::Switch;
 
 pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
     let running = s.net_stats.running;
@@ -130,6 +133,95 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
                             .key("net_port_input"),
                     ),
             ));
+        }
+
+        transport_rows.push(setting_row(
+            k,
+            t,
+            "Chiffrement LAN (PIN / PSK)",
+            Some("Clé ou code PIN partagé pour chiffrer Direct UDP en ChaCha20-Poly1305"),
+            TextInput::new(&s.lan_pin_edit)
+                .placeholder("Optionnel (ex. 123456)")
+                .width(Some(180.0))
+                .disabled(running)
+                .on_edit(|s: &mut AppState| &mut s.lan_pin_edit)
+                .build(k)
+                .key("lan_pin_input"),
+        ));
+
+        transport_rows.push(setting_row(
+            k,
+            t,
+            "Multipath Voie 2 (Cauchy P3)",
+            Some("Second lien UDP simultané (IP/port secondaires, laisser vide si simple lien)"),
+            row()
+                .min_w(0.0)
+                .shrink()
+                .flex_wrap()
+                .center_y()
+                .gap(8.0)
+                .children((s.net_role == NetRole::Sender).then(|| {
+                    TextInput::new(&s.mp_peer2_edit)
+                        .placeholder("IP voie 2 (opt.)")
+                        .width(Some(138.0))
+                        .disabled(running)
+                        .on_edit(|s: &mut AppState| &mut s.mp_peer2_edit)
+                        .build(k)
+                        .key("mp_peer2_input")
+                }))
+                .child(
+                    TextInput::new(&s.mp_port2_edit)
+                        .placeholder("Port 2 (opt.)")
+                        .width(Some(92.0))
+                        .disabled(running)
+                        .on_edit(|s: &mut AppState| &mut s.mp_port2_edit)
+                        .build(k)
+                        .key("mp_port2_input"),
+                ),
+        ));
+
+        if s.net_role == NetRole::Sender {
+            let max_idx = (s.max_clients.clamp(1, 4) - 1) as usize;
+            let mut coplay_seg = SegmentedControl::new(&["1", "2", "3", "4"], Some(max_idx))
+                .label("Co-Play")
+                .fit();
+            if running {
+                for seg_i in 0..4 {
+                    coplay_seg = coplay_seg.segment_state(seg_i, State::Disabled);
+                }
+            } else {
+                coplay_seg = coplay_seg.on_pick(|s: &mut AppState, idx, _| {
+                    if !s.net_stats.running {
+                        s.max_clients = ((idx + 1).clamp(1, 4)) as u8;
+                    }
+                });
+            }
+            transport_rows.push(setting_row(
+                k,
+                t,
+                "Joueurs Co-Play (LAN)",
+                Some("Nombre maximal de clients simultanés recevant le flux + manette dédiée"),
+                coplay_seg.build(k).key("coplay_max_seg"),
+            ));
+            if s.max_clients > 1 {
+                transport_rows.push(setting_row(
+                    k,
+                    t,
+                    "Entrées des invités Co-Play",
+                    Some("Autorise clavier/souris/manette des invités 2..4 (sinon spectateur seul)"),
+                    Switch::new(s.guest_input_allowed)
+                        .label("Entrées invités")
+                        .hide_label()
+                        .disabled(running)
+                        .on_toggle(|s: &mut AppState| {
+                            if !s.net_stats.running {
+                                s.guest_input_allowed = !s.guest_input_allowed;
+                            }
+                        })
+                        .build(k)
+                        .key("coplay_guest_sw"),
+                ));
+            }
         }
     } else {
         let has_uri = s.zp_secret_edit.text.trim().starts_with("zcstream://");
@@ -323,6 +415,21 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
     for (idx, sh) in s.saved_hosts.iter().enumerate() {
         host_rows.push(saved_host_row(k, t, sh, idx, running));
     }
+    if let Some(ref wol_msg) = s.wol_feedback {
+        let is_ok = wol_msg.starts_with("Paquet");
+        let color = if is_ok { t.ok } else { t.text_secondary };
+        host_rows.push(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .px(14.0)
+                .py(8.0)
+                .center_y()
+                .gap(8.0)
+                .child(flat_dot(color, is_ok))
+                .child(text(wol_msg.clone()).font(k.ty.small).color(color).wrap()),
+        );
+    }
     if host_rows.is_empty() {
         host_rows.push(
             row()
@@ -369,10 +476,18 @@ pub fn view(s: &AppState, k: &Kit, t: &UiTheme) -> El {
         .child(
             TextInput::new(&s.save_host_name_edit)
                 .placeholder("Nom du favori")
-                .width(Some(124.0))
+                .width(Some(114.0))
                 .on_edit(|s: &mut AppState| &mut s.save_host_name_edit)
                 .build(k)
                 .key("save_host_input"),
+        )
+        .child(
+            TextInput::new(&s.host_mac_edit)
+                .placeholder("MAC WOL (opt.)")
+                .width(Some(118.0))
+                .on_edit(|s: &mut AppState| &mut s.host_mac_edit)
+                .build(k)
+                .key("save_mac_input"),
         )
         .child(
             Button::new("Enregistrer")
@@ -528,6 +643,8 @@ fn lan_host_row(k: &Kit, t: &UiTheme, dh: &DiscoveredHost, idx: usize, running: 
 fn saved_host_row(k: &Kit, t: &UiTheme, sh: &SavedHost, idx: usize, running: bool) -> El {
     let sh_load = sh.clone();
     let sh_conn = sh.clone();
+    let wol_mac = sh.mac_addr.trim().to_owned();
+    let has_mac = !wol_mac.is_empty();
     let endpoint = if sh.use_zpsync {
         format!("ZPSync · {}", sh.zp_secret)
     } else {
@@ -581,6 +698,21 @@ fn saved_host_row(k: &Kit, t: &UiTheme, sh: &SavedHost, idx: usize, running: boo
             row()
                 .center_y()
                 .gap(6.0)
+                .children(has_mac.then(|| {
+                    let mac_send = wol_mac.clone();
+                    let name_send = sh.name.clone();
+                    Button::new("Wake")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut AppState| {
+                            s.wol_feedback = Some(match send_wake_on_lan(&mac_send) {
+                                Ok(()) => format!("Paquet magique WOL envoyé à {name_send} ({mac_send})."),
+                                Err(e) => e,
+                            });
+                        })
+                        .build(k)
+                        .key(format!("wake_host_{idx}"))
+                }))
                 .child(
                     Button::new("Charger")
                         .variant(ButtonVariant::Outline)
