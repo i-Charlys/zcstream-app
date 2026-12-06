@@ -199,7 +199,7 @@ pub fn parse_mac_addr(s: &str) -> Option<[u8; 6]> {
 pub fn build_wol_packet(mac: [u8; 6]) -> [u8; 102] {
     let mut pkt = [0_u8; 102];
     pkt[0..6].fill(0xFF);
-    for chunk in pkt[6..102].chunks_exact_mut(6) {
+    for chunk in pkt[6..102].as_chunks_mut::<6>().0 {
         chunk.copy_from_slice(&mac);
     }
     pkt
@@ -298,7 +298,7 @@ pub fn parse_mdns_response(pkt: &[u8], fallback_ip: &str) -> Option<DiscoveredHo
             }
         } else if rtype == 16 && rdlen >= 1 {
             let sl = pkt[off] as usize;
-            if 1 + sl <= rdlen
+            if sl < rdlen
                 && let Ok(s) = std::str::from_utf8(&pkt[off + 1..off + 1 + sl])
             {
                 txt = s.to_owned();

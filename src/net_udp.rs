@@ -551,6 +551,15 @@ pub(crate) fn terminate_child(child: &mut Child, stdin: Option<ChildStdin>) -> O
         let _ = sin.flush();
         drop(sin);
     }
+    let start = Instant::now();
+    let soft_deadline = start + Duration::from_millis(350);
+    while Instant::now() < soft_deadline {
+        match child.try_wait() {
+            Ok(Some(st)) => return Some(st),
+            Ok(None) => thread::sleep(Duration::from_millis(15)),
+            Err(_) => break,
+        }
+    }
     #[cfg(unix)]
     {
         let pid_str = child.id().to_string();
@@ -560,8 +569,8 @@ pub(crate) fn terminate_child(child: &mut Child, stdin: Option<ChildStdin>) -> O
             .stderr(Stdio::null())
             .status();
     }
-    let deadline = Instant::now() + Duration::from_millis(700);
-    while Instant::now() < deadline {
+    let hard_deadline = start + Duration::from_millis(700);
+    while Instant::now() < hard_deadline {
         match child.try_wait() {
             Ok(Some(st)) => return Some(st),
             Ok(None) => thread::sleep(Duration::from_millis(15)),
@@ -1244,8 +1253,8 @@ mod tests {
         };
         #[cfg(not(windows))]
         let mut cmd = {
-            let mut c = Command::new("sleep");
-            c.arg("10");
+            let mut c = Command::new("sh");
+            c.args(["-c", "trap '' TERM; sleep 10"]);
             c
         };
         cmd.stdin(Stdio::piped())

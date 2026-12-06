@@ -66,30 +66,30 @@ jobs:
           echo "archive=${PKG_NAME}.${{ matrix.archive_ext }}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout zcstream-app
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: zcstream-app
 
       - name: Checkout zcrudp
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: i-Charlys/zcrudp
           path: zcrudp
 
       - name: Checkout zcvid
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: i-Charlys/zcvid
           path: zcvid
 
       - name: Checkout zpsync
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: i-Charlys/zpsync
           path: zpsync
 
       - name: Checkout zcstream
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: i-Charlys/zcstream
           path: zcstream

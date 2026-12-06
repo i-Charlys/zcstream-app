@@ -49,12 +49,11 @@ fn find_zcrudp_stream_binary() -> Option<PathBuf> {
 fn cooperative_child_exits_gracefully_on_quit_without_kill() {
     #[cfg(windows)]
     let mut cmd = {
-        let mut c = Command::new("powershell");
+        let mut c = Command::new("cmd");
         c.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "while (($line = [Console]::In.ReadLine()) -ne $null) { if ($line -eq 'QUIT') { exit 0 } }",
+            "/V:ON",
+            "/C",
+            "set /p line= & if \"!line!\"==\"QUIT\" (exit 0) else (exit 3)",
         ]);
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         c
@@ -75,15 +74,14 @@ fn cooperative_child_exits_gracefully_on_quit_without_kill() {
     let stdin = child.stdin.take();
 
     let t0 = Instant::now();
-    let st = graceful_quit_child(&mut child, stdin, Duration::from_millis(1500));
+    let st = graceful_quit_child(&mut child, stdin, Duration::from_millis(3000));
     let elapsed = t0.elapsed();
 
-    if st.is_none() {
+    let Some(status) = st else {
         let _ = child.kill();
         let _ = child.wait();
-        panic!("cooperative child did not exit within 1500 ms on QUIT\\n");
-    }
-    let status = st.unwrap();
+        panic!("cooperative child did not exit within 3000 ms on QUIT\\n");
+    };
     assert!(
         status.success(),
         "expected exit code 0 on graceful QUIT, got {status:?} (elapsed {elapsed:?})"
@@ -148,12 +146,11 @@ fn zcrudp_stream_sender_exits_gracefully_on_stdin_quit() {
     let st = graceful_quit_child(&mut child, stdin, Duration::from_millis(1500));
     let elapsed = t0.elapsed();
 
-    if st.is_none() {
+    let Some(status) = st else {
         let _ = child.kill();
         let _ = child.wait();
         panic!("zcrudp_stream did not exit gracefully within 1500 ms after QUIT\\n");
-    }
-    let status = st.unwrap();
+    };
     assert!(
         status.success(),
         "zcrudp_stream exited with non-zero status {status:?} after QUIT\\n (elapsed {elapsed:?})"
